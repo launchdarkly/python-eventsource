@@ -2,6 +2,13 @@
 
 All notable changes to the LaunchDarkly SSE Client for Python will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org).
 
+## [1.8.0](https://github.com/launchdarkly/python-eventsource/compare/1.7.4...1.8.0) (2026-12-09)
+
+
+### Features
+
+* Support restart and server-directed-shutdown-request in SSE contract test services ([#82](https://github.com/launchdarkly/python-eventsource/issues/82)) ([a0c060e](https://github.com/launchdarkly/python-eventsource/commit/a0c060e6871d4e85dc1b17e441170eb87bf666ab))
+
 ## [1.7.4](https://github.com/launchdarkly/python-eventsource/compare/1.7.3...1.7.4) (2026-10-19)
 
 
