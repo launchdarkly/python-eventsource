@@ -1,4 +1,5 @@
 import itertools
+import threading
 from time import sleep
 from unittest.mock import patch
 
@@ -164,7 +165,9 @@ def test_retry_delay_reset_ignores_wall_clock_step():
     )
     # Each wall-clock read steps forward one hour.
     wall_clock = itertools.count(1_000_000_000, 3600)
-    with patch('time.time', side_effect=lambda: next(wall_clock)), patch('time.sleep'):
+    with patch('time.time', side_effect=lambda: next(wall_clock)), patch(
+        'threading.Event.wait', return_value=False
+    ):
         with SSEClient(
             connect=mock,
             error_strategy=ErrorStrategy.always_continue(),
@@ -193,9 +196,10 @@ def test_reconnect_delay_ignores_wall_clock_step():
     )
     # Each wall-clock read steps back one hour.
     wall_clock = itertools.count(1_000_000_000, -3600)
+    # The retry delay is waited out with Event.wait (so close() can interrupt it).
     with patch('time.time', side_effect=lambda: next(wall_clock)), patch(
-        'time.sleep'
-    ) as fake_sleep:
+        'threading.Event.wait', return_value=False
+    ) as fake_wait:
         with SSEClient(
             connect=mock,
             error_strategy=retry_for_status(503),
@@ -204,7 +208,7 @@ def test_reconnect_delay_ignores_wall_clock_step():
         ) as client:
             client.start()
 
-    delays = [c.args[0] for c in fake_sleep.call_args_list]
+    delays = [c.args[0] for c in fake_wait.call_args_list]
     assert len(delays) == 1
     assert 0 < delays[0] <= initial_delay
 
@@ -282,3 +286,37 @@ def test_can_interrupt_and_restart_stream():
         item5 = next(all)
         assert isinstance(item5, Event)
         assert item5.data == 'data3'
+
+
+def test_close_interrupts_retry_delay_without_reconnecting():
+    # Spec RETRY 1.10.1/1.10.2.1, DATASYSTEM 1.2.13: close() must cut short a pending
+    # retry wait, and the client must not make another connection attempt afterwards.
+    mock = MockConnectStrategy(
+        RejectConnection(HTTPStatusError(503)),
+        ExpectNoMoreRequests(),
+    )
+    client = SSEClient(
+        connect=mock,
+        initial_retry_delay=30,
+        retry_delay_strategy=RetryDelayStrategy.default(jitter_multiplier=0),
+        error_strategy=ErrorStrategy.always_continue(),
+    )
+    actions = client.all
+    fault = next(actions)
+    assert isinstance(fault, Fault)
+    assert client.next_retry_delay == 30
+
+    results = []
+
+    def read_next():
+        results.append(next(actions, None))
+
+    reader = threading.Thread(target=read_next)
+    reader.start()
+    sleep(0.1)  # let the reader enter the retry wait
+    client.close()
+    reader.join(timeout=2)
+
+    assert not reader.is_alive(), "close() did not interrupt the retry wait"
+    # The generator ends instead of yielding a Fault from a second connection attempt.
+    assert results == [None]

@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from typing import Iterable, Optional, Union
 
@@ -122,6 +123,7 @@ class SSEClient:
         self.__disconnected_time: float = 0
 
         self.__closed = False
+        self.__closed_signal = threading.Event()
         self.__interrupted = False
 
     def start(self):
@@ -150,6 +152,7 @@ class SSEClient:
         Permanently shuts down this client instance and closes any active connection.
         """
         self.__closed = True
+        self.__closed_signal.set()
         self.interrupt()
         self.__connection_client.close()
 
@@ -208,6 +211,8 @@ class SSEClient:
             # Reading implies starting the stream if it isn't already started. We might also
             # be restarting since we could have been interrupted at any time.
             while self.__connection_result is None:
+                if self.__closed:
+                    return
                 result = self._try_start(True)
                 # return either a Start action or a Fault action
                 if result is not None:
@@ -289,6 +294,8 @@ class SSEClient:
         if self.__connection_result is not None:
             return None
         while True:
+            if self.__closed:
+                return None
             if self.__next_retry_delay > 0:
                 delay = (
                     self.__next_retry_delay
@@ -298,7 +305,8 @@ class SSEClient:
                 )
                 if delay > 0:
                     self.__logger.info("Will reconnect after delay of %fs" % delay)
-                    time.sleep(delay)
+                    if self.__closed_signal.wait(delay):
+                        return None
             try:
                 self.__connection_result = self.__connection_client.connect(
                     self.__last_event_id
@@ -316,6 +324,9 @@ class SSEClient:
                 # If can_return_fault is false, it means the caller explicitly called start(), in
                 # which case there's no way to return a Fault so we just keep retrying transparently.
                 continue
+            if self.__closed:
+                self._close_current_connection()
+                return None
             self._retry_reset_baseline = time.monotonic()
             self.__current_error_strategy = self.__base_error_strategy
             self.__interrupted = False
